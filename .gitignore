@@ -1,0 +1,11 @@
+# build artifacts
+build/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.log
+icons/reference.png
+icons/preview.png
