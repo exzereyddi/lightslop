@@ -2561,8 +2561,10 @@ static void ThemeApplyToDialog(HWND hwnd) {
     HWND tabs = GetDlgItem(hwnd, IDC_TABS);
     if (tabs) InvalidateRect(tabs, nullptr, TRUE);
     InvalidateRect(hwnd, nullptr, TRUE);
+    for (HWND ch = GetWindow(hwnd, GW_CHILD); ch; ch = GetWindow(ch, GW_HWNDNEXT))
+        InvalidateRect(ch, nullptr, TRUE);
     RedrawWindow(hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+                 RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
 static LRESULT CALLBACK TabSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
@@ -2633,13 +2635,25 @@ static LRESULT CALLBACK TrackbarSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
         }
     }
     if (msg == WM_ENABLE) { InvalidateRect(hwnd, nullptr, FALSE); return DefSubclassProc(hwnd, msg, wParam, lParam); }
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK ||
+        msg == WM_MOUSEMOVE || msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        UpdateWindow(hwnd);
+        return r;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
+        int cw = rc.right - rc.left, chh = rc.bottom - rc.top;
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP mbmp = CreateCompatibleBitmap(dc, cw, chh);
+        HGDIOBJ oldBmp = SelectObject(mem, mbmp);
+
         HBRUSH bg = CreateSolidBrush(g_th.bg);
-        FillRect(dc, &rc, bg);
+        FillRect(mem, &rc, bg);
         DeleteObject(bg);
 
         bool enabled = (IsWindowEnabled(hwnd) != FALSE) && !jpegDim;
@@ -2656,10 +2670,10 @@ static LRESULT CALLBACK TrackbarSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
 
         HBRUSH trb = CreateSolidBrush(trackCol);
         HPEN trp = CreatePen(PS_SOLID, 1, edgeCol);
-        HGDIOBJ ob = SelectObject(dc, trb);
-        HGDIOBJ op = SelectObject(dc, trp);
-        RoundRect(dc, cr.left, cr.top, cr.right, cr.bottom, 6, 6);
-        SelectObject(dc, op); SelectObject(dc, ob);
+        HGDIOBJ ob = SelectObject(mem, trb);
+        HGDIOBJ op = SelectObject(mem, trp);
+        RoundRect(mem, cr.left, cr.top, cr.right, cr.bottom, 6, 6);
+        SelectObject(mem, op); SelectObject(mem, ob);
         DeleteObject(trb); DeleteObject(trp);
 
         int thumbCx = (th.left + th.right) / 2;
@@ -2667,9 +2681,9 @@ static LRESULT CALLBACK TrackbarSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
             RECT ar = { ch.left, cyc - 2, thumbCx, cyc + 3 };
             HBRUSH ab = CreateSolidBrush(fillCol);
             HPEN ap = CreatePen(PS_SOLID, 1, fillCol);
-            ob = SelectObject(dc, ab); op = SelectObject(dc, ap);
-            RoundRect(dc, ar.left, ar.top, ar.right, ar.bottom, 6, 6);
-            SelectObject(dc, op); SelectObject(dc, ob);
+            ob = SelectObject(mem, ab); op = SelectObject(mem, ap);
+            RoundRect(mem, ar.left, ar.top, ar.right, ar.bottom, 6, 6);
+            SelectObject(mem, op); SelectObject(mem, ob);
             DeleteObject(ab); DeleteObject(ap);
         }
 
@@ -2677,10 +2691,15 @@ static LRESULT CALLBACK TrackbarSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
         InflateRect(&tr, -1, -1);
         HBRUSH thb = CreateSolidBrush(enabled ? g_th.accent : g_th.txt2);
         HPEN thp = CreatePen(PS_SOLID, 1, enabled ? g_th.accent : g_th.txt2);
-        ob = SelectObject(dc, thb); op = SelectObject(dc, thp);
-        RoundRect(dc, tr.left, tr.top, tr.right, tr.bottom, 8, 8);
-        SelectObject(dc, op); SelectObject(dc, ob);
+        ob = SelectObject(mem, thb); op = SelectObject(mem, thp);
+        RoundRect(mem, tr.left, tr.top, tr.right, tr.bottom, 8, 8);
+        SelectObject(mem, op); SelectObject(mem, ob);
         DeleteObject(thb); DeleteObject(thp);
+
+        BitBlt(dc, 0, 0, cw, chh, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(mbmp);
+        DeleteDC(mem);
 
         EndPaint(hwnd, &ps);
         return 0;
@@ -2697,6 +2716,7 @@ static void ApplySettingsLang(HWND hwnd) {
                                   L"Show copy/save notifications"));
     SetDlgItemTextW(hwnd, 1003, T(L"Сохранять позицию выделенной области",
                                   L"Remember selection rectangle"));
+    SetDlgItemTextW(hwnd, 1018, T(L"Запускать при старте Windows", L"Run at Windows startup"));
     SetDlgItemTextW(hwnd, 1012, g_set.lang ? L"Language: English"
                                            : L"Язык: Русский");
     SetDlgItemTextW(hwnd, 1017, ThemeIsLight()
@@ -2708,8 +2728,6 @@ static void ApplySettingsLang(HWND hwnd) {
     SetDlgItemTextW(hwnd, 1006, L"JPEG");
     SetDlgItemTextW(hwnd, 1016, T(L"Качество JPEG:", L"JPEG quality:"));
     SetDlgItemTextW(hwnd, 1009, T(L"Сглаживание кисти:", L"Brush smoothing:"));
-    SetDlgItemTextW(hwnd, IDOK, L"OK");
-    SetDlgItemTextW(hwnd, IDCANCEL, T(L"Отмена", L"Cancel"));
     UpdateHotkeyBtns(hwnd);
 
     HWND tabs = GetDlgItem(hwnd, IDC_TABS);
@@ -2806,7 +2824,7 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         ShowTabPage(hwnd, 0);
 
-        int ids[] = { 1000,1001,1002,1003,1012,1017,1013,1004,1020,1014,1005,1021,1015,1006,1016,1008,1009,1011, IDOK, IDCANCEL };
+        int ids[] = { 1000,1001,1002,1003,1012,1017,1013,1004,1020,1014,1005,1021,1015,1006,1016,1008,1009,1011 };
         for (int id : ids) {
             HWND c = GetDlgItem(hwnd, id);
             if (c) SendMessageW(c, WM_SETFONT, (WPARAM)g_thFont, TRUE);
@@ -2908,7 +2926,7 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             GetClientRect(hwnd, &rc);
             RECT cb = { rc.right - kTitleH, 0, rc.right, kTitleH };
             if (PtInRect(&cb, p)) {
-                EndDialog(hwnd, IDCANCEL);
+                SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
                 return TRUE;
             }
             ReleaseCapture();
@@ -3020,17 +3038,9 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         return FALSE;
     }
-    case WM_ACTIVATE:
-        if (LOWORD(wParam) == WA_INACTIVE) {
-            HWND fg = GetForegroundWindow();
-            DWORD pid = 0;
-            if (fg) GetWindowThreadProcessId(fg, &pid);
-            if (pid != 0 && pid != GetCurrentProcessId()) {
-                EndDialog(hwnd, IDCANCEL);
-                return TRUE;
-            }
-        }
-        return FALSE;
+    case WM_CLOSE:
+        SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        return TRUE;
     case WM_COMMAND:
         if (HIWORD(wParam) == BN_CLICKED) {
             int cid = LOWORD(wParam);
@@ -3066,6 +3076,13 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             SaveSettings();
             ApplySettingsLang(hwnd);
             ThemeApplyToDialog(hwnd);
+            {
+                HWND tabs = GetDlgItem(hwnd, IDC_TABS);
+                int sel = tabs ? TabCtrl_GetCurSel(tabs) : 0;
+                ShowTabPage(hwnd, sel < 0 ? 0 : sel);
+            }
+            RedrawWindow(hwnd, nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
             return TRUE;
         case IDOK:
             g_set.saveCursor    = ChkGet(1001);
@@ -3125,6 +3142,7 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             g_set.jpegQuality = v;
             swprintf(buf, 16, L"%d", v);
             SetDlgItemTextW(hwnd, 1008, buf);
+            InvalidateRect((HWND)lParam, nullptr, FALSE);
             return TRUE;
         }
         if ((HWND)lParam == GetDlgItem(hwnd, 1010)) {
@@ -3135,6 +3153,7 @@ static INT_PTR CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             g_set.penSmooth = v;
             swprintf(buf, 16, L"%d", v);
             SetDlgItemTextW(hwnd, 1011, buf);
+            InvalidateRect((HWND)lParam, nullptr, FALSE);
             return TRUE;
         }
         return FALSE;
